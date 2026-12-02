@@ -26,13 +26,13 @@
 #include <unistd.h>
 
 #include "dosbox.h"
-#ifndef __MORPHOS__
-#include "SDL.h"
-#endif
 #include "support.h"
 #include "cdrom.h"
+#ifndef CDROM_NO_SDL
+#include "SDL.h"
+#endif
 
-#ifndef __MORPHOS__
+#ifndef CDROM_NO_SDL
 CDROM_Interface_SDL::CDROM_Interface_SDL(void) {
 	driveID		= 0;
 	oldLeadOut	= 0;
@@ -146,13 +146,13 @@ bool CDROM_Interface_SDL::LoadUnloadMedia(bool unload) {
 	return success;
 }
 
-#endif /* !__MORPHOS__ */
+#endif /* !CDROM_NO_SDL */
 
 int CDROM_GetMountType(char* path, int forceCD) {
 // 0 - physical CDROM
 // 1 - ISO/CUE file
 // 2 - subdirectory
-#ifdef __MORPHOS__
+#ifdef CDROM_NO_SDL
     (void)forceCD;
     struct stat file_stat;
     if (path && stat(path, &file_stat) == 0 && S_ISREG(file_stat.st_mode)) return 1;

@@ -40,10 +40,13 @@
 
 #include "wos_video.h"
 
-/* Defined by the SDK's SDL; opened here when SDL's video is not used. */
-extern struct IntuitionBase *IntuitionBase;
-extern struct GfxBase *GfxBase;
-extern struct Library *CyberGfxBase;
+/* Opened here; wos_mglinput.c uses IntuitionBase too. */
+struct IntuitionBase *IntuitionBase;
+struct GfxBase *GfxBase;
+struct Library *CyberGfxBase;
+
+/* Polls that found the window port non-empty, and CTRL-Cs seen (profiler). */
+unsigned long wos_sig_ppc, wos_sig_68k;
 
 static int opened_libs;
 static struct Screen *scr;
@@ -57,6 +60,7 @@ static const char *last_error = "";
 #define WOS_EVQ_SIZE 256
 static struct WOS_VideoEvent evq[WOS_EVQ_SIZE];
 static int evq_head, evq_tail;
+static int last_mx = -1, last_my = -1;
 
 const char *WOS_Video_Error(void) { return last_error; }
 int WOS_Video_Width(void) { return scr_w; }
@@ -105,7 +109,7 @@ static int format_of(ULONG pixfmt, struct WOS_VideoFormat *f) {
 /* A 15/16-bit RTG mode of at least w x h. BestCModeIDTagList never fails: it
  * answers a native chipset mode when nothing fits, so every answer is checked. */
 static ULONG find_mode(int w, int h) {
-	static const int ladder[][2] = { {0, 0}, {640, 480}, {800, 600}, {1024, 768} };
+	static const int ladder[][2] = { {0, 0}, {320, 240}, {640, 480}, {800, 600}, {1024, 768} };
 	unsigned i;
 	for (i = 0; i < sizeof(ladder) / sizeof(ladder[0]); i++) {
 		struct TagItem tags[4];
@@ -125,6 +129,15 @@ static ULONG find_mode(int w, int h) {
 		return id;
 	}
 	return (ULONG)INVALID_ID;
+}
+
+int WOS_Video_ProbeBits(void) {
+	struct WOS_VideoFormat f;
+	ULONG id;
+	if (!opened_libs && open_libs() != 0) return 16;
+	id = find_mode(640, 480);
+	if (id == (ULONG)INVALID_ID || !format_of(GetCyberIDAttr(CYBRIDATTR_PIXFMT, id), &f)) return 16;
+	return f.bits;
 }
 
 static void close_screen(void) {
@@ -186,9 +199,11 @@ int WOS_Video_Open(int w, int h, struct WOS_VideoFormat *fmt) {
 	                     WA_Left, 0UL, WA_Top, 0UL,
 	                     WA_Width, (ULONG)scr_w, WA_Height, (ULONG)scr_h,
 	                     WA_Flags, (ULONG)(WFLG_BACKDROP | WFLG_BORDERLESS | WFLG_ACTIVATE |
-	                                       WFLG_RMBTRAP | WFLG_REPORTMOUSE),
-	                     WA_IDCMP, (ULONG)(IDCMP_RAWKEY | IDCMP_MOUSEBUTTONS |
-	                                       IDCMP_MOUSEMOVE | IDCMP_DELTAMOVE),
+	                                       WFLG_RMBTRAP),
+	                     /* No IDCMP_MOUSEMOVE: two 68k calls a message made
+	                      * mouse motion a fifth of the run time. The pointer
+	                      * position is read from the Window in WOS_Video_Poll. */
+	                     WA_IDCMP, (ULONG)(IDCMP_RAWKEY | IDCMP_MOUSEBUTTONS),
 	                     TAG_END);
 	if (!win) {
 		last_error = "OpenWindow failed";
@@ -201,9 +216,10 @@ int WOS_Video_Open(int w, int h, struct WOS_VideoFormat *fmt) {
 		blank_pointer = (UWORD *)AllocVec(6 * sizeof(UWORD), MEMF_CHIP | MEMF_CLEAR);
 	if (blank_pointer)
 		SetPointer(win, blank_pointer, 1, 16, 0, 0);
-	SetRast(&scr->RastPort, 0);
 	scr_id = id;
 	evq_head = evq_tail = 0;
+	last_mx = last_my = -1;
+	WOS_Video_Clear();
 	*fmt = scr_fmt;
 	return 0;
 }
@@ -224,8 +240,27 @@ void WOS_Video_ToFront(void) {
 	}
 }
 
+/* Black through the lock: SetRast(rp, 0) fills with pen 0, which on a
+ * 16-bit screen is the default palette's grey. */
 void WOS_Video_Clear(void) {
-	if (scr) SetRast(&scr->RastPort, 0);
+	struct TagItem t[3];
+	APTR handle;
+	UBYTE *base = NULL;
+	ULONG bpr = 0;
+	int row, i;
+	if (!scr) return;
+	t[0].ti_Tag = LBMI_BASEADDRESS; t[0].ti_Data = (ULONG)&base;
+	t[1].ti_Tag = LBMI_BYTESPERROW; t[1].ti_Data = (ULONG)&bpr;
+	t[2].ti_Tag = TAG_END;          t[2].ti_Data = 0;
+	handle = LockBitMapTagList((APTR)scr->RastPort.BitMap, t);
+	if (!handle) return;
+	if (base) {
+		for (row = 0; row < scr_h; row++) {
+			ULONG *d = (ULONG *)(base + row * bpr);
+			for (i = 0; i < (int)(bpr >> 2); i++) d[i] = 0;
+		}
+	}
+	UnLockBitMap(handle);
 }
 
 /* Plain word stores only: newlib's memcpy may use dcbz/dcba, which the card's
@@ -290,12 +325,42 @@ static void push_event(int type, int code, int down, int dx, int dy, unsigned qu
 
 int WOS_Video_Poll(void) {
 	struct IntuiMessage *m;
-	ULONG port_sig, sigs;
-	int n = 0;
+	struct MsgPort *port;
+	static unsigned polls;
+	int pending, n = 0;
 	if (!win) return 0;
-	port_sig = 1UL << win->UserPort->mp_SigBit;
-	sigs = SetSignal(0L, port_sig | SIGBREAKF_CTRL_C);	/* read and clear both */
-	if (sigs & port_sig) {
+	/* SetSignal is a 68k call: measured 4+ ms a poll, a fifth of the run time
+	 * at 50 Hz. SetSignalPPC does not help, it never saw the window port's
+	 * signal (the port belongs to the 68k mirror task). So read the port's
+	 * message list directly, after dcbf so the load comes from memory and not
+	 * from a stale cache line; only a non-empty port costs 68k calls. The
+	 * mirror task's tc_SigRecvd cannot be read the same way: its Task was in
+	 * memory the PPC has no mapping for (DSI), so CTRL-C is checked with
+	 * SetSignal about once a second. */
+	port = win->UserPort;
+	__asm__ __volatile__("dcbf 0,%0\n\tsync" : : "r"(&port->mp_MsgList.lh_Head) : "memory");
+	pending = *(struct Node * volatile *)&port->mp_MsgList.lh_Head !=
+	          (struct Node *)&port->mp_MsgList.lh_Tail;
+	if (++polls % 50 == 0 && (SetSignal(0L, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C)) {
+		wos_sig_68k++;
+		push_event(WOS_EV_QUIT, 0, 0, 0, 0, 0);
+		n++;
+	}
+	/* Intuition keeps the active window's MouseX/MouseY current; the pointer
+	 * is clamped to the screen, which is what DOSBox's absolute mouse mode
+	 * wants. Same memory rule as the port. */
+	__asm__ __volatile__("dcbf 0,%0\n\tsync" : : "r"(&win->MouseY) : "memory");
+	{
+		const int mx = *(volatile WORD *)&win->MouseX, my = *(volatile WORD *)&win->MouseY;
+		if (mx != last_mx || my != last_my) {
+			last_mx = mx;
+			last_my = my;
+			push_event(WOS_EV_MOTION, 0, 0, mx, my, 0);
+			n++;
+		}
+	}
+	if (pending) {
+		wos_sig_ppc++;
 		while ((m = (struct IntuiMessage *)GetMsg(win->UserPort))) {
 			const ULONG cls = m->Class;
 			const UWORD code = m->Code, qual = m->Qualifier;
@@ -306,11 +371,6 @@ int WOS_Video_Poll(void) {
 				if ((code & 0x7f) >= 0x68 && (code & 0x7f) <= 0x6a) break;	/* mouse button codes */
 				if (qual & IEQUALIFIER_REPEAT) break;	/* DOSBox repeats keys itself */
 				push_event(WOS_EV_KEY, code & 0x7f, !(code & IECODE_UP_PREFIX), 0, 0, qual);
-				n++;
-				break;
-			case IDCMP_MOUSEMOVE:
-				if (!mx && !my) break;
-				push_event(WOS_EV_MOTION, 0, 0, mx, my, qual);
 				n++;
 				break;
 			case IDCMP_MOUSEBUTTONS: {
@@ -330,10 +390,6 @@ int WOS_Video_Poll(void) {
 				break;
 			}
 		}
-	}
-	if (sigs & SIGBREAKF_CTRL_C) {
-		push_event(WOS_EV_QUIT, 0, 0, 0, 0, 0);
-		n++;
 	}
 	return n;
 }

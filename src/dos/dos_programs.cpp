@@ -205,9 +205,9 @@ public:
 
 		/* Show list of cdroms */
 		if (cmd->FindExist("-cd",false)) {
-#ifdef __MORPHOS__
+#if defined(__MORPHOS__) || defined(__WARPOS__)
             WriteOut(MSG_Get("PROGRAM_MOUNT_CDROMS_FOUND"),0);
-            WriteOut("MorphOS native build: mount an ISO/CUE image or a directory.\n");
+            WriteOut("No physical CD-ROM access in this build: mount an ISO/CUE image or a directory.\n");
 #else
 			int num = SDL_CDNumDrives();
    			WriteOut(MSG_Get("PROGRAM_MOUNT_CDROMS_FOUND"),num);

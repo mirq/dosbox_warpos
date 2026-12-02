@@ -17,7 +17,7 @@
  */
 
 /* Minimal time-base profiler for the WarpOS build. Enabled with
- * WOS_PROF=1 in the environment (ENV:WOS_PROF); every 5 seconds a line with
+ * WOS_PROF=1 in the environment (ENV:WOS_PROF); every second a line with
  * the share of wall time per bucket is appended to T:dbprof.txt. */
 
 #ifndef DOSBOX_WOS_PROF_H
@@ -30,14 +30,20 @@ enum {
 	WOS_PROF_PIC,		/* PIC_RunQueue events (VGA draw, render, sound) */
 	WOS_PROF_EVENTS,	/* GFX_Events */
 	WOS_PROF_TICKS,		/* increaseticks, incl. SDL_Delay idle */
+	WOS_PROF_SLEEP,		/* the SDL_Delay idle inside increaseticks */
 	WOS_PROF_STARTUPD,	/* GFX_StartUpdate */
 	WOS_PROF_ENDUPD,	/* GFX_EndUpdate */
 	WOS_PROF_PALETTE,	/* GFX_SetPalette */
+	/* inside cpu, with WOS_DYNREC_STATS=1 */
+	WOS_PROF_DYNTRANS,	/* dynrec: translating x86 blocks */
+	WOS_PROF_DYNNORMAL,	/* dynrec: instructions handed to the normal core */
+	WOS_PROF_MEMSLOW,	/* dynrec: memory accesses through a PageHandler (VGA, ...) */
 	WOS_PROF_COUNT
 };
 
 extern unsigned long long wos_prof_acc[WOS_PROF_COUNT];
 extern unsigned long wos_prof_frames;
+extern unsigned long wos_prof_ticks;	/* emulated milliseconds run */
 extern int wos_prof_on;
 
 static inline unsigned long long WOS_TimeBase(void) {
@@ -50,7 +56,8 @@ static inline unsigned long long WOS_TimeBase(void) {
 	return ((unsigned long long)hi << 32) | lo;
 }
 
-/* Called from the main loop; writes a report every 5 s when enabled. */
+/* Called from the main loop; writes a report every second when enabled, to
+ * WOS_PROF_FILE or T:dbprof.txt. */
 void WOS_Prof_Poll(void);
 
 #define WOS_PROF_BEGIN(id) unsigned long long wos_prof_t0_##id = wos_prof_on ? WOS_TimeBase() : 0

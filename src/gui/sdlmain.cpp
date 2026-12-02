@@ -339,14 +339,20 @@ static bool WOS_NextSDLEvent(SDL_Event *event) {
 			event->key.keysym.mod = wos_mod(ev.qual);
 			return true;
 		}
-		case WOS_EV_MOTION:
+		case WOS_EV_MOTION: {
+			/* The screen position of the pointer; DOSBox runs its absolute
+			 * mouse mode on it (see GFX_CaptureMouse). */
+			static int last_x = -1, last_y = -1;
 			event->type = SDL_MOUSEMOTION;
 			event->motion.type = SDL_MOUSEMOTION;
-			event->motion.xrel = (Sint16)ev.dx;
-			event->motion.yrel = (Sint16)ev.dy;
-			event->motion.x = (Uint16)(sdl.clip.x + sdl.clip.w / 2);
-			event->motion.y = (Uint16)(sdl.clip.y + sdl.clip.h / 2);
+			event->motion.x = (Uint16)ev.dx;
+			event->motion.y = (Uint16)ev.dy;
+			event->motion.xrel = (Sint16)(last_x < 0 ? 0 : ev.dx - last_x);
+			event->motion.yrel = (Sint16)(last_y < 0 ? 0 : ev.dy - last_y);
+			last_x = ev.dx;
+			last_y = ev.dy;
 			return true;
+		}
 		case WOS_EV_BUTTON:
 			event->type = ev.down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
 			event->button.type = event->type;
@@ -984,6 +990,12 @@ dosurface:
 }
 
 void GFX_CaptureMouse(void) {
+#if defined(__WARPOS__)
+	/* Never captured: the hidden Intuition pointer, clamped to DOSBox's own
+	 * screen, drives the absolute mouse mode (wos_video.c reads its
+	 * position from memory; relative motion would need IDCMP messages). */
+	return;
+#endif
 	sdl.mouse.locked=!sdl.mouse.locked;
 	if (sdl.mouse.locked) {
 		SDL_WM_GrabInput(SDL_GRAB_ON);
@@ -996,6 +1008,9 @@ void GFX_CaptureMouse(void) {
 }
 
 void GFX_UpdateSDLCaptureState(void) {
+#if defined(__WARPOS__)
+	/* see GFX_CaptureMouse */
+#else
 	if (sdl.mouse.locked) {
 		SDL_WM_GrabInput(SDL_GRAB_ON);
 		SDL_ShowCursor(SDL_DISABLE);
@@ -1003,6 +1018,7 @@ void GFX_UpdateSDLCaptureState(void) {
 		SDL_WM_GrabInput(SDL_GRAB_OFF);
 		if (sdl.mouse.autoenable || !sdl.mouse.autolock) SDL_ShowCursor(SDL_ENABLE);
 	}
+#endif
 	CPU_Reset_AutoAdjust();
 	GFX_SetTitle(-1,-1,false);
 }
@@ -1570,6 +1586,9 @@ static void GUI_StartUp(Section * sec) {
 	}
 	sdl.mouse.autoenable=section->Get_bool("autolock");
 	if (!sdl.mouse.autoenable) SDL_ShowCursor(SDL_DISABLE);
+#if defined(__WARPOS__)
+	sdl.mouse.autoenable=false;	/* absolute mouse, see GFX_CaptureMouse */
+#endif
 	sdl.mouse.autolock=false;
 
 	Prop_multival* p3 = section->Get_multival("sensitivity");

@@ -1,15 +1,19 @@
 .KEY args/F
-; DOSBox for WarpOS with MiniGL Voodoo (R200 stack).
+; DOSBox for WarpOS (dynamic core, optional MiniGL Voodoo).
 ; Run from the DOSBox drawer:  Execute DOSBox-WOS [dosbox arguments]
-; Same MiniGL environment as the Quake3-R200 launch script.
+; MiniGL is only used when a game switches on the emulated Voodoo display;
+; without minigl_ppc_host/minigl_ppc.dll here DOSBox renders the Voodoo in
+; software. Same MiniGL environment as the Quake3-R200 launch script.
 FailAt 21
-Delete ENV:MGLPPC_LEASE QUIET
-SetEnv MGLPPC_NOALTIVEC 1
-SetEnv MGLPPC_CPEMIT 1
-SetEnv MGLPPC_HOSTPRI -1
-SetEnv MGLPPC_CPPRESENT 1
-Stack 65536
-Run >NIL: minigl_ppc_host >NIL:
-Wait 6
+If EXISTS minigl_ppc_host
+  Delete ENV:MGLPPC_LEASE QUIET
+  SetEnv MGLPPC_NOALTIVEC 1
+  SetEnv MGLPPC_CPEMIT 1
+  SetEnv MGLPPC_HOSTPRI -1
+  SetEnv MGLPPC_CPPRESENT 1
+  Stack 65536
+  ; the host exits at once if one is already running
+  Run >NIL: minigl_ppc_host >NIL:
+EndIf
 Stack 1048576
 DOSBoxWOS <args>

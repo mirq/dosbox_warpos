@@ -25,14 +25,14 @@
 #include "regs.h"
 #include "inout.h"
 #include "dos_inc.h"
-#ifndef __MORPHOS__
+#if !defined(__MORPHOS__) && !defined(__WARPOS__)
 #include "SDL.h"
 #endif
 
 /* SDL by default treats numlock and scrolllock different from all other keys.
  * In recent versions this can disabled by a environment variable which we set in sdlmain.cpp
  * Define the following if this is the case */
-#ifdef __MORPHOS__
+#if defined(__MORPHOS__) || defined(__WARPOS__)	/* lock keys arrive as press and release */
 #define CAN_USE_LOCK 1
 #elif SDL_VERSION_ATLEAST(1, 2, 14)
 #define CAN_USE_LOCK 1

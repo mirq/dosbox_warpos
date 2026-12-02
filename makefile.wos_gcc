@@ -34,7 +34,14 @@ OBJCOPY := $(WOS_CROSS)objcopy
 # duplicate copies stay behind as unreferenced code under one weak symbol.
 UNGROUP = $(OBJCOPY) -R .group
 
+# VOODOO=0 builds without the 3dfx Voodoo/PCI emulation and without MiniGL
+# (no libminigl.a, no DLL loader), into its own object directory.
+VOODOO ?= 1
+ifeq ($(VOODOO),0)
+B ?= wos_objs_novoodoo
+else
 B ?= wos_objs
+endif
 
 # Load the MiniGL DLL from the program directory, like the validated clients.
 MGL_DLL_OVERRIDE ?= minigl_ppc.dll
@@ -49,13 +56,28 @@ endif
 
 DEFS = -D__WARPOS__ -DMINIGL_DISPATCH_CLIENT -DWOS_MOS2WOS -D__saveds= \
        -DHAVE_CONFIG_H -DNDEBUG
+ifeq ($(VOODOO),0)
+DEFS += -DWOS_NO_VOODOO
+endif
 # src/platform/warpos/include overrides SDK libstdc++ headers that do not
 # match the prebuilt libstdc++.a (bits/gthr-default.h: mutex size).
 INCS = -I. -Iinclude -Isrc/platform/warpos -Isrc/platform/warpos/include -I$(MGL_DIR)/include
 
 # WOS_ARCH_CFLAGS carries -mcpu=$(CPU) and the mandatory -fno-jump-tables.
+# No SDL: the SDK's SDL headers are left off the include path so that any
+# SDL use fails to build (src/platform/warpos/README, "No SDL").
+WOS_CPPFLAGS_NOSDL = $(subst -isystem $(WOS_SDK_ROOT)/include/sdl,,$(WOS_CPPFLAGS))
 COMMON_FLAGS = $(WOS_ARCH_CFLAGS) $(OPTFLAGS) -fno-strict-aliasing -w \
-               $(DEFS) $(INCS) $(WOS_CPPFLAGS)
+               $(DEFS) $(INCS) $(WOS_CPPFLAGS_NOSDL)
+# Jump tables back on for DOSBox's own code (the CPU cores and the VGA code
+# are big switches): the linker script puts .rodata in .text, and
+# wos_fixrel32.py resolves the tables' section-internal R_PPC_REL32 before
+# the ET_REL check. JUMP_TABLES=0 restores the SDK's -fno-jump-tables.
+JUMP_TABLES ?= 1
+ifeq ($(JUMP_TABLES),1)
+COMMON_FLAGS += -fjump-tables
+WOS_ETREL_LDSCRIPT := src/platform/warpos/warpos-etrel-jt.ld
+endif
 CFLAGS   = -std=gnu99 $(COMMON_FLAGS)
 # No exceptions: the WOS runtime archives' unwind tables need R_PPC_REL32,
 # which Elf2Exe2 rejects, so .eh_frame is discarded at link time and DOSBox's
@@ -73,7 +95,7 @@ SRCS_CPP = \
 		drive_fat.cpp drive_iso.cpp drive_local.cpp drive_overlay.cpp drives.cpp \
 		drive_virtual.cpp) \
 	src/fpu/fpu.cpp \
-	$(addprefix src/gui/, midi.cpp render.cpp render_scalers.cpp sdlmain.cpp sdl_mapper.cpp) \
+	$(addprefix src/gui/, midi.cpp render.cpp render_scalers.cpp) \
 	$(addprefix src/hardware/, adlib.cpp cmos.cpp dbopl.cpp disney.cpp dma.cpp gameblaster.cpp \
 		gus.cpp hardware.cpp iohandler.cpp joystick.cpp keyboard.cpp memory.cpp mixer.cpp \
 		mpu401.cpp pci_bus.cpp pcspeaker.cpp pic.cpp sblaster.cpp tandy_sound.cpp timer.cpp \
@@ -91,11 +113,20 @@ SRCS_CPP = \
 	$(addprefix src/shell/, shell_batch.cpp shell_cmds.cpp shell.cpp shell_misc.cpp)
 
 SRCS_C = \
+	src/platform/warpos/wos_audio.c \
 	src/platform/warpos/wos_mglinput.c \
+	src/platform/warpos/wos_time.c \
+	src/platform/warpos/wos_pcprof.c \
 	src/platform/warpos/wos_video.c \
 	src/platform/warpos/wos_runtime.c
 
-SRCS_CPP += src/platform/warpos/wos_prof.cpp
+ifeq ($(VOODOO),0)
+SRCS_CPP := $(filter-out src/hardware/voodoo%,$(SRCS_CPP))
+SRCS_C := $(filter-out src/platform/warpos/wos_mglinput.c,$(SRCS_C))
+endif
+
+# The native frontend replaces src/gui/sdlmain.cpp and sdl_mapper.cpp.
+SRCS_CPP += $(addprefix src/platform/warpos/, wos_main.cpp wos_mapper.cpp wos_prof.cpp)
 
 OBJS = $(addprefix $(B)/,$(SRCS_CPP:.cpp=.o) $(SRCS_C:.c=.o))
 
@@ -109,8 +140,14 @@ MINIGL_OPEN_O = $(B)/minigl_ppc_open.o
 # src/platform/warpos/wos_hyperion_loader.c).
 HYPERION_LOADER_O = $(B)/wos_hyperion_loader.o
 
+ifeq ($(VOODOO),0)
+MGL_LINK =
+else
+MGL_LINK = $(MINIGL_OPEN_O) $(HYPERION_LOADER_O) $(MGL_DIR)/lib/libminigl.a
+endif
+
 LIBSTDCXX_UNGROUPED = $(B)/libstdc++_ungrouped.a
-LIBS = -lSDL $(LIBSTDCXX_UNGROUPED)
+LIBS = $(LIBSTDCXX_UNGROUPED)
 
 DOSBOX = $(B)/dosbox.warpelf
 
@@ -126,10 +163,12 @@ check-tools:
 	@test -f "$(MGL_DIR)/client/minigl_ppc_open.c"
 	@test -f "$(MGL_DIR)/hyperion_dll/dll.c"
 
-$(DOSBOX): $(OBJS) $(MINIGL_OPEN_O) $(HYPERION_LOADER_O) $(MGL_DIR)/lib/libminigl.a $(LIBSTDCXX_UNGROUPED) $(WOS_ETREL_LDSCRIPT)
+$(DOSBOX): $(OBJS) $(MGL_LINK) $(LIBSTDCXX_UNGROUPED) $(WOS_ETREL_LDSCRIPT)
 	$(LD) $(WOS_LINK_FLAGS) $(WOS_LIBRARY_DIRS) -o $@ \
-		$(WOS_STARTFILE) $(OBJS) $(MINIGL_OPEN_O) $(HYPERION_LOADER_O) \
-		$(MGL_DIR)/lib/libminigl.a $(LIBS) $(WOS_RUNTIME_LIBS) $(WOS_ENDFILE)
+		$(WOS_STARTFILE) $(OBJS) $(MGL_LINK) $(LIBS) $(WOS_RUNTIME_LIBS) $(WOS_ENDFILE)
+ifeq ($(JUMP_TABLES),1)
+	python3 src/platform/warpos/wos_fixrel32.py $@
+endif
 	$(call WOS_VALIDATE_ETREL,$@)
 
 # Drop an output that failed WOS_VALIDATE_ETREL so the next make relinks.

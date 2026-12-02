@@ -717,7 +717,7 @@ bool DRC_CALL_CONV mem_readb_checked_drc(PhysPt address) {
 		return false;
 	} else {
 		if (dynrec_stats.mem_enabled) dynrec_stats.mem_read_slow_tlb++;
-		return get_tlb_readhandler(address)->readb_checked(address, (Bit8u*)(&core_dynrec.readdata));
+		{ WOS_PROF_BEGIN(WOS_PROF_MEMSLOW); const bool r_=get_tlb_readhandler(address)->readb_checked(address, (Bit8u*)(&core_dynrec.readdata)); WOS_PROF_END(WOS_PROF_MEMSLOW); return r_; }
 	}
 }
 
@@ -730,7 +730,7 @@ bool DRC_CALL_CONV mem_writeb_checked_drc(PhysPt address,Bit8u val) {
 		return false;
 	} else {
 		if (dynrec_stats.mem_enabled) dynrec_stats.mem_write_slow_tlb++;
-		return get_tlb_writehandler(address)->writeb_checked(address,val);
+		{ WOS_PROF_BEGIN(WOS_PROF_MEMSLOW); const bool r_=get_tlb_writehandler(address)->writeb_checked(address,val); WOS_PROF_END(WOS_PROF_MEMSLOW); return r_; }
 	}
 }
 
@@ -747,11 +747,11 @@ bool DRC_CALL_CONV mem_readw_checked_drc(PhysPt address) {
 			return false;
 		} else {
 			if (dynrec_stats.mem_enabled) dynrec_stats.mem_read_slow_tlb++;
-			return get_tlb_readhandler(address)->readw_checked(address, (Bit16u*)(&core_dynrec.readdata));
+			{ WOS_PROF_BEGIN(WOS_PROF_MEMSLOW); const bool r_=get_tlb_readhandler(address)->readw_checked(address, (Bit16u*)(&core_dynrec.readdata)); WOS_PROF_END(WOS_PROF_MEMSLOW); return r_; }
 		}
 	} else {
 		if (dynrec_stats.mem_enabled) dynrec_stats.mem_read_slow_page_cross++;
-		return mem_unalignedreadw_checked(address, ((Bit16u*)(&core_dynrec.readdata)));
+		{ WOS_PROF_BEGIN(WOS_PROF_MEMSLOW); const bool r_=mem_unalignedreadw_checked(address, ((Bit16u*)(&core_dynrec.readdata))); WOS_PROF_END(WOS_PROF_MEMSLOW); return r_; }
 	}
 }
 
@@ -768,11 +768,11 @@ bool DRC_CALL_CONV mem_readd_checked_drc(PhysPt address) {
 			return false;
 		} else {
 			if (dynrec_stats.mem_enabled) dynrec_stats.mem_read_slow_tlb++;
-			return get_tlb_readhandler(address)->readd_checked(address, (Bit32u*)(&core_dynrec.readdata));
+			{ WOS_PROF_BEGIN(WOS_PROF_MEMSLOW); const bool r_=get_tlb_readhandler(address)->readd_checked(address, (Bit32u*)(&core_dynrec.readdata)); WOS_PROF_END(WOS_PROF_MEMSLOW); return r_; }
 		}
 	} else {
 		if (dynrec_stats.mem_enabled) dynrec_stats.mem_read_slow_page_cross++;
-		return mem_unalignedreadd_checked(address, ((Bit32u*)(&core_dynrec.readdata)));
+		{ WOS_PROF_BEGIN(WOS_PROF_MEMSLOW); const bool r_=mem_unalignedreadd_checked(address, ((Bit32u*)(&core_dynrec.readdata))); WOS_PROF_END(WOS_PROF_MEMSLOW); return r_; }
 	}
 }
 
@@ -789,11 +789,11 @@ bool DRC_CALL_CONV mem_writew_checked_drc(PhysPt address,Bit16u val) {
 			return false;
 		} else {
 			if (dynrec_stats.mem_enabled) dynrec_stats.mem_write_slow_tlb++;
-			return get_tlb_writehandler(address)->writew_checked(address,val);
+			{ WOS_PROF_BEGIN(WOS_PROF_MEMSLOW); const bool r_=get_tlb_writehandler(address)->writew_checked(address,val); WOS_PROF_END(WOS_PROF_MEMSLOW); return r_; }
 		}
 	} else {
 		if (dynrec_stats.mem_enabled) dynrec_stats.mem_write_slow_page_cross++;
-		return mem_unalignedwritew_checked(address,val);
+		{ WOS_PROF_BEGIN(WOS_PROF_MEMSLOW); const bool r_=mem_unalignedwritew_checked(address,val); WOS_PROF_END(WOS_PROF_MEMSLOW); return r_; }
 	}
 }
 
@@ -810,11 +810,11 @@ bool DRC_CALL_CONV mem_writed_checked_drc(PhysPt address,Bit32u val) {
 			return false;
 		} else {
 			if (dynrec_stats.mem_enabled) dynrec_stats.mem_write_slow_tlb++;
-			return get_tlb_writehandler(address)->writed_checked(address,val);
+			{ WOS_PROF_BEGIN(WOS_PROF_MEMSLOW); const bool r_=get_tlb_writehandler(address)->writed_checked(address,val); WOS_PROF_END(WOS_PROF_MEMSLOW); return r_; }
 		}
 	} else {
 		if (dynrec_stats.mem_enabled) dynrec_stats.mem_write_slow_page_cross++;
-		return mem_unalignedwrited_checked(address,val);
+		{ WOS_PROF_BEGIN(WOS_PROF_MEMSLOW); const bool r_=mem_unalignedwrited_checked(address,val); WOS_PROF_END(WOS_PROF_MEMSLOW); return r_; }
 	}
 }
 
@@ -1392,12 +1392,18 @@ static struct {
 static Bitu mf_instruction_id=0;
 static Bitu mf_direct_zf_instruction=0;
 static Bitu mf_direct_zf_type=t_UNKNOWN;
+/* The same for INC/DEC (InvalidateFlagsPartially): their helper stays, the
+ * Jcc only reads lf_res. */
+static Bitu mf_partial_instruction=0;
+static Bitu mf_partial_type=t_UNKNOWN;
 
 static void InitFlagsOptimization(void) {
 	mf_functions_num=0;
 	mf_instruction_id=0;
 	mf_direct_zf_instruction=0;
 	mf_direct_zf_type=t_UNKNOWN;
+	mf_partial_instruction=0;
+	mf_partial_type=t_UNKNOWN;
 }
 
 static void BeginFlagsInstruction(void) {
@@ -1407,6 +1413,8 @@ static void BeginFlagsInstruction(void) {
 static void ClearDirectZFProducer(void) {
 	mf_direct_zf_instruction=0;
 	mf_direct_zf_type=t_UNKNOWN;
+	mf_partial_instruction=0;
+	mf_partial_type=t_UNKNOWN;
 }
 
 // replace all queued functions with their simpler variants
@@ -1446,6 +1454,8 @@ static void InvalidateFlags(void* current_simple_function,Bitu flags_type) {
 // this function can be replaced by a simpler one as well
 static void InvalidateFlagsPartially(void* current_simple_function,Bitu flags_type) {
 	ClearDirectZFProducer();
+	mf_partial_instruction=mf_instruction_id;
+	mf_partial_type=flags_type;
 #ifdef DRC_FLAGS_INVALIDATION
 	mf_functions[mf_functions_num].pos=cache.pos;
 	mf_functions[mf_functions_num].fct_ptr=current_simple_function;
@@ -1472,6 +1482,46 @@ static void AcquireFlags(Bitu flags_mask) {
 	ClearDirectZFProducer();
 #ifdef DRC_FLAGS_INVALIDATION
 	mf_functions_num=0;
+#endif
+}
+
+/* Any Jcc whose condition the PPC can test straight from the adjacent
+ * producer's lazy-flags operands (gen_direct_flags_branch). The producer's
+ * helper call is replaced by inline stores when it fits; either way
+ * lflags stay exact for whatever reads them later. */
+static bool TryDirectFlagsBranch(BranchTypes btype,DRC_PTR_SIZE_IM &data) {
+#if defined(DRC_HAS_DIRECT_FLAGS_BRANCH) && defined(DRC_FLAGS_INVALIDATION)
+	if (!dynrec_direct_jcc) return false;
+	if (mf_partial_instruction && mf_partial_instruction + 1 == mf_instruction_id &&
+	    (mf_partial_type==t_INCb || mf_partial_type==t_INCw || mf_partial_type==t_INCd ||
+	     mf_partial_type==t_DECb || mf_partial_type==t_DECw || mf_partial_type==t_DECd)) {
+		if (!gen_direct_flags_branch(mf_partial_type,(int)btype,false)) return false;
+		data=gen_direct_flags_branch(mf_partial_type,(int)btype,true);
+		mf_functions_num=0;	/* the flags are used: nothing before may be simplified */
+		ClearDirectZFProducer();
+		return true;
+	}
+	if (mf_functions_num != 1 ||
+	    mf_direct_zf_instruction + 1 != mf_instruction_id ||
+	    mf_functions[0].ftype != mf_direct_zf_type)
+		return false;
+	if (!gen_direct_flags_branch(mf_direct_zf_type,(int)btype,false)) return false;
+
+	bool deferred_type=false;
+	if (gen_fill_direct_zf_producer(mf_functions[0].pos,mf_direct_zf_type,deferred_type)) {
+		if (dynrec_stats.jit_enabled) dynrec_stats.zf_jcc_inline_producer++;
+		if (deferred_type) {
+			gen_mov_word_to_reg_imm(FC_RETOP,(Bit16u)mf_direct_zf_type);
+			gen_mov_word_from_reg(FC_RETOP,&lflags.type,true);
+		}
+	}
+	data=gen_direct_flags_branch(mf_direct_zf_type,(int)btype,true);
+	mf_functions_num=0;
+	ClearDirectZFProducer();
+	return true;
+#else
+	(void)btype; (void)data;
+	return false;
 #endif
 }
 

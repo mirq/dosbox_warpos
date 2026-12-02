@@ -724,12 +724,15 @@ static bool gen_fill_direct_zf_producer(Bit8u *pos,Bitu flags_type,bool &deferre
 	deferred_type=false;
 	switch (flags_type) {
 	case t_CMPb: case t_TESTb: case t_ANDb: case t_ORb: case t_XORb:
+	case t_SUBb: case t_ADDb:
 		store_op=38;
 		break;
 	case t_CMPw: case t_TESTw: case t_ANDw: case t_ORw: case t_XORw:
+	case t_SUBw: case t_ADDw:
 		store_op=44;
 		break;
 	case t_CMPd: case t_TESTd: case t_ANDd: case t_ORd: case t_XORd:
+	case t_SUBd: case t_ADDd:
 		store_op=36;
 		break;
 	default:
@@ -741,9 +744,11 @@ static bool gen_fill_direct_zf_producer(Bit8u *pos,Bitu flags_type,bool &deferre
 	void *res_ptr=0;
 	switch (flags_type) {
 	case t_CMPb: case t_TESTb: case t_ANDb: case t_ORb: case t_XORb:
+	case t_SUBb: case t_ADDb:
 		var1_ptr=&lf_var1b; var2_ptr=&lf_var2b; res_ptr=&lf_resb;
 		break;
 	case t_CMPw: case t_TESTw: case t_ANDw: case t_ORw: case t_XORw:
+	case t_SUBw: case t_ADDw:
 		var1_ptr=&lf_var1w; var2_ptr=&lf_var2w; res_ptr=&lf_resw;
 		break;
 	default:
@@ -760,6 +765,22 @@ static bool gen_fill_direct_zf_producer(Bit8u *pos,Bitu flags_type,bool &deferre
 		op[0]=IMM(store_op,FC_OP1,base1,off1);
 		op[1]=IMM(store_op,FC_OP2,base2,off2);
 		op[2]=EXT(FC_RETOP,FC_OP2,FC_OP1,40,0); // subf FC_RETOP,FC_OP2,FC_OP1
+		op[3]=IMM(store_op,FC_RETOP,base_res,off_res);
+		deferred_type=true;
+		return true;
+	/* SUB/ADD as CMP, the result also stays in FC_RETOP for the
+	 * destination store that follows the slot (byte/word stores take the
+	 * low bits only). */
+	case t_SUBb: case t_SUBw: case t_SUBd:
+	case t_ADDb: case t_ADDw: case t_ADDd:
+		if (!ppc_direct_data_address(var1_ptr,base1,off1) ||
+		    !ppc_direct_data_address(var2_ptr,base2,off2)) return false;
+		op[0]=IMM(store_op,FC_OP1,base1,off1);
+		op[1]=IMM(store_op,FC_OP2,base2,off2);
+		if (flags_type==t_ADDb || flags_type==t_ADDw || flags_type==t_ADDd)
+			op[2]=EXT(FC_RETOP,FC_OP1,FC_OP2,266,0); // add FC_RETOP,FC_OP1,FC_OP2
+		else
+			op[2]=EXT(FC_RETOP,FC_OP2,FC_OP1,40,0);  // subf FC_RETOP,FC_OP2,FC_OP1
 		op[3]=IMM(store_op,FC_RETOP,base_res,off_res);
 		deferred_type=true;
 		return true;
@@ -790,6 +811,123 @@ static bool gen_fill_direct_zf_producer(Bit8u *pos,Bitu flags_type,bool &deferre
 	op[2]=IMM(14,HOST_R0,HOST_R0,flags_type); // li r0,flags_type
 	op[3]=IMM(36,HOST_R0,base_type,off_type);  // stw r0,lflags.type
 	return true;
+}
+
+/* Conditional branch for a Jcc right after a CMP/SUB/ADD/TEST/AND/OR/XOR:
+ * the condition straight from the lazy-flags operands (lf_var1/lf_var2/
+ * lf_res, which the producer has just stored) with one PPC compare, instead
+ * of a call to get_CF() and friends. bt is a BranchTypes value. The branch
+ * is taken when the x86 condition holds; returns its position for
+ * gen_fill_branch(), or 0 (nothing emitted) for an unsupported pair.
+ * emit=false only checks. Uses r9/r10. */
+#define DRC_HAS_DIRECT_FLAGS_BRANCH 1
+static Bit32u gen_direct_flags_branch(Bitu ftype,int bt,bool emit)
+{
+	enum { K_SUB, K_ADD, K_LOGIC, K_INCDEC } kind;
+	int w;	/* 0 byte, 1 word, 2 dword */
+	switch (ftype) {
+	case t_CMPb: case t_SUBb: kind=K_SUB; w=0; break;
+	case t_CMPw: case t_SUBw: kind=K_SUB; w=1; break;
+	case t_CMPd: case t_SUBd: kind=K_SUB; w=2; break;
+	case t_ADDb: kind=K_ADD; w=0; break;
+	case t_ADDw: kind=K_ADD; w=1; break;
+	case t_ADDd: kind=K_ADD; w=2; break;
+	case t_TESTb: case t_ANDb: case t_ORb: case t_XORb: kind=K_LOGIC; w=0; break;
+	case t_TESTw: case t_ANDw: case t_ORw: case t_XORw: kind=K_LOGIC; w=1; break;
+	case t_TESTd: case t_ANDd: case t_ORd: case t_XORd: kind=K_LOGIC; w=2; break;
+	case t_INCb: case t_DECb: kind=K_INCDEC; w=0; break;
+	case t_INCw: case t_DECw: kind=K_INCDEC; w=1; break;
+	case t_INCd: case t_DECd: kind=K_INCDEC; w=2; break;
+	default: return 0;
+	}
+	/* BranchTypes order (decoder_basic.h): O NO B NB Z NZ BE NBE S NS P NP
+	 * L NL LE NLE. modes: 0 cmplw v1,v2; 1 cmpw sext(v1),sext(v2);
+	 * 2 cmplw res,v1 (ADD carry); 3 cmpwi sext(res),0; 4 cmpwi res,0. */
+	enum { LT_T, LT_F, GT_T, GT_F, EQ_T, EQ_F };
+	int mode=-1, cond=0;
+	switch (kind) {
+	case K_SUB:
+		switch (bt) {
+		case 2: mode=0; cond=LT_T; break;	/* B: v1 <u v2 */
+		case 3: mode=0; cond=LT_F; break;	/* NB */
+		case 4: mode=0; cond=EQ_T; break;	/* Z */
+		case 5: mode=0; cond=EQ_F; break;	/* NZ */
+		case 6: mode=0; cond=GT_F; break;	/* BE: v1 <=u v2 */
+		case 7: mode=0; cond=GT_T; break;	/* NBE */
+		case 8: mode=3; cond=LT_T; break;	/* S */
+		case 9: mode=3; cond=LT_F; break;	/* NS */
+		case 12: mode=1; cond=LT_T; break;	/* L: v1 <s v2 */
+		case 13: mode=1; cond=LT_F; break;	/* NL */
+		case 14: mode=1; cond=GT_F; break;	/* LE */
+		case 15: mode=1; cond=GT_T; break;	/* NLE */
+		}
+		break;
+	case K_ADD:
+		switch (bt) {
+		case 2: mode=2; cond=LT_T; break;	/* B: res <u v1 */
+		case 3: mode=2; cond=LT_F; break;
+		case 4: mode=4; cond=EQ_T; break;
+		case 5: mode=4; cond=EQ_F; break;
+		case 8: mode=3; cond=LT_T; break;
+		case 9: mode=3; cond=LT_F; break;
+		}
+		break;
+	case K_INCDEC:	/* CF is the earlier one's: only ZF and SF here */
+		switch (bt) {
+		case 4: mode=4; cond=EQ_T; break;
+		case 5: mode=4; cond=EQ_F; break;
+		case 8: mode=3; cond=LT_T; break;
+		case 9: mode=3; cond=LT_F; break;
+		}
+		break;
+	case K_LOGIC:	/* CF = OF = 0 */
+		switch (bt) {
+		case 4: case 6: mode=4; cond=EQ_T; break;	/* Z, BE */
+		case 5: case 7: mode=4; cond=EQ_F; break;	/* NZ, NBE */
+		case 8: case 12: mode=3; cond=LT_T; break;	/* S, L */
+		case 9: case 13: mode=3; cond=LT_F; break;	/* NS, NL */
+		case 14: mode=3; cond=GT_F; break;		/* LE: ZF | SF */
+		case 15: mode=3; cond=GT_T; break;		/* NLE */
+		}
+		break;
+	}
+	if (mode<0) return 0;
+
+	void *v1 = w==0 ? (void*)&lf_var1b : w==1 ? (void*)&lf_var1w : (void*)&lf_var1d;
+	void *v2 = w==0 ? (void*)&lf_var2b : w==1 ? (void*)&lf_var2w : (void*)&lf_var2d;
+	void *rs = w==0 ? (void*)&lf_resb  : w==1 ? (void*)&lf_resw  : (void*)&lf_resd;
+	HostReg b1,b2,br; Bit16s o1,o2,orr;
+	if (!ppc_direct_data_address(v1,b1,o1) || !ppc_direct_data_address(v2,b2,o2) ||
+	    !ppc_direct_data_address(rs,br,orr)) return 0;
+	if (!emit) return 1;
+
+	const Bitu ld = w==0 ? 34 : w==1 ? 40 : 32;	/* lbz / lhz / lwz */
+	const Bitu sx = w==0 ? 954 : 922;		/* extsb / extsh */
+	switch (mode) {
+	case 0:
+	case 1:
+		IMM_OP(ld, HOST_R9, b1, o1);
+		IMM_OP(ld, HOST_R10, b2, o2);
+		if (mode==1 && w<2) {
+			EXT_OP(HOST_R9, HOST_R9, 0, sx, 0);
+			EXT_OP(HOST_R10, HOST_R10, 0, sx, 0);
+		}
+		EXT_OP(0, HOST_R9, HOST_R10, mode==0 ? 32 : 0, 0);	/* cmplw / cmpw cr0,r9,r10 */
+		break;
+	case 2:
+		IMM_OP(ld, HOST_R9, br, orr);
+		IMM_OP(ld, HOST_R10, b1, o1);
+		EXT_OP(0, HOST_R9, HOST_R10, 32, 0);			/* cmplw cr0,r9,r10 */
+		break;
+	default:
+		IMM_OP(ld, HOST_R9, br, orr);
+		if (mode==3 && w<2) EXT_OP(HOST_R9, HOST_R9, 0, sx, 0);
+		IMM_OP(11, 0, HOST_R9, 0);				/* cmpwi cr0,r9,0 */
+		break;
+	}
+	static const Bit8u bo[6]={12,4,12,4,12,4}, bi[6]={0,0,1,1,2,2};
+	IMM_OP(16, bo[cond], bi[cond], 0);	/* bc; filled by gen_fill_branch */
+	return ((Bit32u)cache.pos-4);
 }
 
 // generate a call to a function with paramcount parameters
@@ -845,7 +983,7 @@ static bool ppc_make_direct_branch(Bit8u *from,Bit8u *target,Bit32u &opcode)
 
 // jump to an address pointed at by ptr, offset is in imm
 static void gen_jmp_ptr(void * ptr,Bits imm=0) {
-#if defined(__MORPHOS__)
+#if defined(__MORPHOS__) || defined(__WARPOS__)	/* direct block links */
 	/*
 	 * Default MorphOS build is tuned for G5.  The first version of a link
 	 * branches to the resolver stub; LinkTo() later patches these same four
@@ -964,7 +1102,7 @@ static void cache_block_closing(Bit8u* block_start,Bitu block_size)
 #endif
 }
 
-#if defined(__MORPHOS__)
+#if defined(__MORPHOS__) || defined(__WARPOS__)	/* direct block links */
 static bool dynrec_direct_links_enabled(void)
 {
 	return dynrec_stats.direct_links_enabled;

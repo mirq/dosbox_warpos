@@ -45,6 +45,9 @@ struct WOS_VideoFormat {
  * Returns 0 and fills *fmt, or -1 with a reason in WOS_Video_Error(). */
 int WOS_Video_Open(int w, int h, struct WOS_VideoFormat *fmt);
 void WOS_Video_Close(void);
+
+/* 15 or 16: the depth WOS_Video_Open will get for a 640x480 screen. */
+int WOS_Video_ProbeBits(void);
 const char *WOS_Video_Error(void);
 int WOS_Video_Width(void);
 int WOS_Video_Height(void);
@@ -59,7 +62,7 @@ void WOS_Video_Clear(void);
 
 enum {
 	WOS_EV_KEY = 1,		/* code: Amiga raw key, down, qual */
-	WOS_EV_MOTION,		/* dx, dy: relative motion */
+	WOS_EV_MOTION,		/* dx, dy: new pointer position on the screen */
 	WOS_EV_BUTTON,		/* code: 1 left, 2 middle, 3 right (SDL numbering), down */
 	WOS_EV_QUIT		/* CTRL-C sent to the program */
 };

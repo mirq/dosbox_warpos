@@ -1109,8 +1109,10 @@ static void dyn_branched_exit(BranchTypes btype,Bit32s eip_add) {
 	dyn_reduce_cycles();
 
 	DRC_PTR_SIZE_IM data;
-	const bool direct_zf = (btype == BR_Z || btype == BR_NZ) && TryDirectZFBranch();
-	if (direct_zf) {
+	bool direct_zf = false;
+	if (TryDirectFlagsBranch(btype,data)) {
+		if (dynrec_stats.jit_enabled) dynrec_stats.jcc_direct++;
+	} else if ((direct_zf = (btype == BR_Z || btype == BR_NZ) && TryDirectZFBranch())) {
 		if (dynrec_stats.jit_enabled) dynrec_stats.zf_jcc_direct++;
 		data = (btype == BR_Z) ? gen_create_branch_on_zero(FC_RETOP,true)
 		                         : gen_create_branch_on_nonzero(FC_RETOP,true);

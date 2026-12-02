@@ -23,7 +23,7 @@
 #endif
 class CodePageHandlerDynRec;	// forward
 
-#if defined(__MORPHOS__)
+#if defined(__MORPHOS__) || defined(__WARPOS__)	/* direct block links */
 /*
  * MorphOS/PPC can replace the indirect cache-block exit with one relative
  * branch.  These helpers are implemented by risc_ppc.h after the generic
@@ -44,7 +44,7 @@ public:
 		link[index].to=toblock;
 		link[index].next=toblock->link[index].from;	// set target block
 		toblock->link[index].from=this;				// remember who links me
-#if defined(__MORPHOS__)
+#if defined(__MORPHOS__) || defined(__WARPOS__)	/* direct block links */
 		/*
 		 * G5-default path: after the first resolver pass, patch the source
 		 * block's exit to a single relative PPC branch.  The 8 MiB dynrec
@@ -80,7 +80,7 @@ public:
 		CacheBlockDynRec * to;		// this block can transfer control to the to-block
 		CacheBlockDynRec * next;
 		CacheBlockDynRec * from;	// the from-block can transfer control to this block
-#if defined(__MORPHOS__)
+#if defined(__MORPHOS__) || defined(__WARPOS__)	/* direct block links */
 		Bit8u * patch;			// PPC branch instruction to repatch on link/invalidation
 #endif
 	} link[2];	// maximum two links (conditional jumps)
@@ -118,6 +118,7 @@ public:
 		invalidation_map=NULL;
 	}
 
+	Bitu GetPhysPage(void) const { return phys_page; }	/* profiler map */
 	void SetupAt(Bitu _phys_page,PageHandler * _old_pagehandler) {
 		// initialize this codepage handler
 		phys_page=_phys_page;
@@ -451,7 +452,7 @@ void CacheBlockDynRec::Clear(void) {
 		link[ind].from=0;
 		while (fromlink) {
 			CacheBlockDynRec * nextlink=fromlink->link[ind].next;
-#if defined(__MORPHOS__)
+#if defined(__MORPHOS__) || defined(__WARPOS__)	/* direct block links */
 			/* Restore the resolver branch before the target cache bytes can be
 			 * recycled.  This is required for self-modifying DOS code. */
 			if (dynrec_direct_links_enabled() && fromlink->link[ind].patch) {
@@ -524,7 +525,7 @@ skipresize:
 	// adjust parameters and open this block
 	block->cache.size=size;
 	block->cache.next=nextblock;
-#if defined(__MORPHOS__)
+#if defined(__MORPHOS__) || defined(__WARPOS__)	/* direct block links */
 	block->link[0].patch=0;
 	block->link[1].patch=0;
 #endif

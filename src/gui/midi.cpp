@@ -22,7 +22,7 @@
 #include <string>
 #include <algorithm>
 
-#ifndef __MORPHOS__
+#if !defined(__MORPHOS__) && !defined(__WARPOS__)
 #include "SDL.h"
 #endif
 
@@ -111,7 +111,11 @@ void MIDI_RawOutByte(Bit8u data) {
 #ifdef __MORPHOS__
 			MORPHOS_Delay(midi.sysex.delay - passed_ticks);
 #else
+#if defined(__WARPOS__)
+			WOS_Delay(midi.sysex.delay - passed_ticks);
+#else
 			SDL_Delay(midi.sysex.delay - passed_ticks);
+#endif
 #endif
 		}
 	}

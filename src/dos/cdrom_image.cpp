@@ -70,7 +70,7 @@ int CDROM_Interface_Image::BinaryFile::getLength()
 	return length;
 }
 
-#if defined(C_SDL_SOUND) && !defined(__MORPHOS__)
+#if defined(C_SDL_SOUND) && !defined(CDROM_NO_SDL)
 CDROM_Interface_Image::AudioFile::AudioFile(const char *filename, bool &error)
 {
 	Sound_AudioInfo desired = {AUDIO_S16, 2, 44100};
@@ -131,7 +131,11 @@ int CDROM_Interface_Image::AudioFile::getLength()
 int CDROM_Interface_Image::refCount = 0;
 CDROM_Interface_Image* CDROM_Interface_Image::images[26] = {};
 CDROM_Interface_Image::imagePlayer CDROM_Interface_Image::player = {
+#if defined(__WARPOS__)	/* no mutex member */
+	NULL, NULL, {0}, 0, 0, 0, false, false, false, {0} };
+#else
 	NULL, NULL, NULL, {0}, 0, 0, 0, false, false, false, {0} };
+#endif
 
 	
 CDROM_Interface_Image::CDROM_Interface_Image(Bit8u subUnit)
@@ -141,7 +145,7 @@ CDROM_Interface_Image::CDROM_Interface_Image(Bit8u subUnit)
 	if (refCount == 0) {
 		#ifdef __MORPHOS__
 		player.mutex = MORPHOS_CreateMutex();
-#else
+#elif !defined(__WARPOS__)
 		player.mutex = SDL_CreateMutex();
 #endif
 		if (!player.channel) {
@@ -160,7 +164,7 @@ CDROM_Interface_Image::~CDROM_Interface_Image()
 	if (refCount == 0) {
 		#ifdef __MORPHOS__
 		MORPHOS_DestroyMutex(player.mutex);
-#else
+#elif !defined(__WARPOS__)
 		SDL_DestroyMutex(player.mutex);
 #endif
 		player.channel->Enable(false);
@@ -239,7 +243,7 @@ bool CDROM_Interface_Image::PlayAudioSector(unsigned long start,unsigned long le
 	// We might want to do some more checks. E.g valid start and length
 	#ifdef __MORPHOS__
 	MORPHOS_LockMutex(player.mutex);
-#else
+#elif !defined(__WARPOS__)
 	SDL_mutexP(player.mutex);
 #endif
 	player.cd = this;
@@ -256,7 +260,7 @@ bool CDROM_Interface_Image::PlayAudioSector(unsigned long start,unsigned long le
 	player.isPaused = false;
 	#ifdef __MORPHOS__
 	MORPHOS_UnlockMutex(player.mutex);
-#else
+#elif !defined(__WARPOS__)
 	SDL_mutexV(player.mutex);
 #endif
 	return true;
@@ -343,7 +347,7 @@ void CDROM_Interface_Image::CDAudioCallBack(Bitu len)
 	
 	#ifdef __MORPHOS__
 	MORPHOS_LockMutex(player.mutex);
-#else
+#elif !defined(__WARPOS__)
 	SDL_mutexP(player.mutex);
 #endif
 	while (player.bufLen < (Bits)len) {
@@ -363,7 +367,7 @@ void CDROM_Interface_Image::CDAudioCallBack(Bitu len)
 	}
 	#ifdef __MORPHOS__
 	MORPHOS_UnlockMutex(player.mutex);
-#else
+#elif !defined(__WARPOS__)
 	SDL_mutexV(player.mutex);
 #endif
 	if (player.ctrlUsed) {
@@ -554,7 +558,7 @@ bool CDROM_Interface_Image::LoadCueSheet(char *cuefile)
 			if (type == "BINARY") {
 				track.file = new BinaryFile(filename.c_str(), error);
 			}
-#if defined(C_SDL_SOUND) && !defined(__MORPHOS__)
+#if defined(C_SDL_SOUND) && !defined(CDROM_NO_SDL)
 			//The next if has been surpassed by the else, but leaving it in as not 
 			//to break existing cue sheets that depend on this.(mine with OGG tracks specifying MP3 as type)
 			else if (type == "WAVE" || type == "AIFF" || type == "MP3") {
@@ -769,13 +773,13 @@ void CDROM_Interface_Image::ClearTracks()
 }
 
 void CDROM_Image_Destroy(Section*) {
-#if defined(C_SDL_SOUND) && !defined(__MORPHOS__)
+#if defined(C_SDL_SOUND) && !defined(CDROM_NO_SDL)
 	Sound_Quit();
 #endif
 }
 
 void CDROM_Image_Init(Section* section) {
-#if defined(C_SDL_SOUND) && !defined(__MORPHOS__)
+#if defined(C_SDL_SOUND) && !defined(CDROM_NO_SDL)
 	Sound_Init();
 	section->AddDestroyFunction(CDROM_Image_Destroy, false);
 #endif

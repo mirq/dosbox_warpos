@@ -34,19 +34,23 @@
 #ifdef __MORPHOS__
 #include "morphos_platform.h"
 #endif
-#ifndef __MORPHOS__
+/* MorphOS and WarpOS: no SDL CD-ROM; images and directories only. */
+#if defined(__MORPHOS__) || defined(__WARPOS__)
+#define CDROM_NO_SDL 1
+#endif
+#ifndef CDROM_NO_SDL
 #include "SDL.h"
 #include "SDL_thread.h"
 #endif
 
-#if defined(C_SDL_SOUND) && !defined(__MORPHOS__)
+#if defined(C_SDL_SOUND) && !defined(CDROM_NO_SDL)
 #include "SDL_sound.h"
 #endif
 
 #define RAW_SECTOR_SIZE		2352
 #define COOKED_SECTOR_SIZE	2048
 
-#ifdef __MORPHOS__
+#ifdef CDROM_NO_SDL
 #ifndef CD_FPS
 #define CD_FPS 75
 #endif
@@ -106,7 +110,7 @@ public:
 	virtual void	InitNewMedia		(void) {};
 };	
 
-#ifndef __MORPHOS__
+#ifndef CDROM_NO_SDL
 class CDROM_Interface_SDL : public CDROM_Interface
 {
 public:
@@ -136,7 +140,7 @@ private:
 	Uint32	oldLeadOut;
 };
 
-#endif /* !__MORPHOS__ */
+#endif /* !CDROM_NO_SDL */
 
 class CDROM_Interface_Fake : public CDROM_Interface
 {
@@ -177,7 +181,7 @@ private:
 		std::ifstream *file;
 	};
 	
-	#if defined(C_SDL_SOUND) && !defined(__MORPHOS__)
+	#if defined(C_SDL_SOUND) && !defined(CDROM_NO_SDL)
 	class AudioFile : public TrackFile {
 	public:
 		AudioFile(const char *filename, bool &error);
@@ -235,7 +239,7 @@ static  struct imagePlayer {
 		MixerChannel   *channel;
 #ifdef __MORPHOS__
 		MorphOSMutex *mutex;
-#else
+#elif !defined(__WARPOS__)	/* WarpOS: CD audio plays from the emulator's own loop */
 		SDL_mutex *mutex;
 #endif
 		Bit8u   buffer[8192];

@@ -50,7 +50,7 @@
 #endif
 
 #include "cross.h"
-#ifndef __MORPHOS__
+#if !defined(__MORPHOS__) && !defined(__WARPOS__)
 #include "SDL.h"
 #endif
 
@@ -70,7 +70,7 @@
 #include "control.h"
 
 
-#ifndef __MORPHOS__
+#if !defined(__MORPHOS__) && !defined(__WARPOS__)
 enum PRIORITY_LEVELS {
 	PRIORITY_LEVEL_PAUSE,
 	PRIORITY_LEVEL_LOWEST,
@@ -173,11 +173,14 @@ Render_t render;
 ScalerLineHandler_t RENDER_DrawLine;
 
 static void RENDER_CallBack( GFX_CallBackFunctions_t function );
-#ifndef __MORPHOS__
-extern SDL_Block sdl;
 #if defined(__WARPOS__)
-Bitu WOS_GFX_MapRGB(Bit8u red,Bit8u green,Bit8u blue);	/* sdlmain.cpp */
-#endif
+/* The native frontend (src/platform/warpos/wos_main.cpp) owns the screen. */
+Bitu WOS_GFX_MapRGB(Bit8u red,Bit8u green,Bit8u blue);
+Bitu inline GFX_GetRGB(Bit8u red,Bit8u green,Bit8u blue) {
+	return WOS_GFX_MapRGB(red,green,blue);
+}
+#elif !defined(__MORPHOS__)
+extern SDL_Block sdl;
 
 Bitu inline GFX_GetRGB(Bit8u red,Bit8u green,Bit8u blue) {
 	switch (sdl.desktop.type) {
@@ -205,8 +208,6 @@ Bitu inline GFX_GetRGB(Bit8u red,Bit8u green,Bit8u blue) {
 			return (u << 0) | (y << 8) | (v << 16) | (y << 24);
 #endif
 		}
-#elif defined(__WARPOS__)
-		return WOS_GFX_MapRGB(red,green,blue);	/* native screen, no SDL surface */
 #else
 		return SDL_MapRGB(sdl.surface->format,red,green,blue);
 

@@ -143,7 +143,20 @@ Bit32u ticksScheduled;
 bool ticksLocked;
 void increaseticks();
 
-#ifdef __MORPHOS__
+/* MorphOS and WarpOS: the max-cycles controller below measures with a
+ * microsecond clock. On WarpOS the millisecond one held cycles=max at 3,000-
+ * 4,000 cycles while fixed cycles ran 26,000 per ms (Deluxe Ski Jump 2). */
+#if defined(__MORPHOS__)
+#define DOSBOX_HIGHRES_AUTOCYCLES 1
+#define HOST_GetMicroseconds() MORPHOS_GetMicroseconds()
+#elif defined(__WARPOS__)
+#define DOSBOX_HIGHRES_AUTOCYCLES 1
+#define HOST_GetMicroseconds() WOS_GetMicroseconds()
+#else
+#define DOSBOX_HIGHRES_AUTOCYCLES 0
+#endif
+
+#if DOSBOX_HIGHRES_AUTOCYCLES
 /*
  * The original max-cycles controller measures host load in whole milliseconds
  * and subtracts a whole-millisecond sleep result.  On fast PowerPC hosts this
@@ -175,7 +188,7 @@ void DOSBOX_ResetAutoCycleController(void)
 {
     morphos_auto_busy_us = 0;
     morphos_auto_scheduled_us = 0;
-    morphos_auto_last_us = MORPHOS_GetMicroseconds();
+    morphos_auto_last_us = HOST_GetMicroseconds();
 }
 
 void DOSBOX_DumpCycleStats(void)
@@ -242,6 +255,9 @@ static Bitu Normal_Loop(void) {
 			if (ticksRemain>0) {
 				TIMER_AddTick();
 				ticksRemain--;
+#if defined(__WARPOS__)
+				wos_prof_ticks++;
+#endif
 			} else {
 				WOS_PROF_BEGIN(WOS_PROF_TICKS);
 				increaseticks();
@@ -258,19 +274,21 @@ static Bitu Normal_Loop(void) {
 //For trying other delays
 #ifdef __MORPHOS__
 #define wrap_delay(a) MORPHOS_Delay(a)
+#elif defined(__WARPOS__)
+#define wrap_delay(a) do { WOS_PROF_BEGIN(WOS_PROF_SLEEP); WOS_Delay(a); WOS_PROF_END(WOS_PROF_SLEEP); } while (0)
 #else
 #define wrap_delay(a) SDL_Delay(a)
 #endif
 
 void increaseticks() { //Make it return ticksRemain and set it in the function above to remove the global variable.
-#ifdef __MORPHOS__
+#if DOSBOX_HIGHRES_AUTOCYCLES
 	const bool morphos_use_highres_cycles = morphos_highres_max_cycles &&
 	                                         CPU_CycleAutoAdjust &&
 	                                         !CPU_SkipCycleAutoAdjust;
 	/* Account only time spent running DOSBox work.  Time spent in the explicit
 	 * idle sleep is removed below by advancing morphos_auto_last_us after sleep. */
 	if (morphos_use_highres_cycles) {
-		const Bit64u now_us = MORPHOS_GetMicroseconds();
+		const Bit64u now_us = HOST_GetMicroseconds();
 		if (morphos_auto_last_us && now_us >= morphos_auto_last_us)
 			morphos_auto_busy_us += now_us - morphos_auto_last_us;
 		morphos_auto_last_us = now_us;
@@ -285,7 +303,7 @@ void increaseticks() { //Make it return ticksRemain and set it in the function a
 		ticksAdded = 0;
 		ticksDone = 0;
 		ticksScheduled = 0;
-#ifdef __MORPHOS__
+#if DOSBOX_HIGHRES_AUTOCYCLES
 		DOSBOX_ResetAutoCycleController();
 #endif
 		return;
@@ -300,7 +318,7 @@ void increaseticks() { //Make it return ticksRemain and set it in the function a
 	if (ticksNew <= ticksLast) { //lower should not be possible, only equal.
 		ticksAdded = 0;
 
-#ifdef __MORPHOS__
+#if DOSBOX_HIGHRES_AUTOCYCLES
 		if (morphos_use_highres_cycles) {
 			/* The old 2/3/4 ms sleep pattern exists solely to decorrelate a
 			 * millisecond-resolution controller.  It adds run-to-run variance on
@@ -322,10 +340,10 @@ void increaseticks() { //Make it return ticksRemain and set it in the function a
 			sleepindex %= sizeof(sleeppattern) / sizeof(sleeppattern[0]);
 		}
 		Bit32s timeslept = GetTicks() - ticksNew;
-#ifdef __MORPHOS__
+#if DOSBOX_HIGHRES_AUTOCYCLES
 		if (morphos_use_highres_cycles) {
 			/* Exclude the explicit idle sleep from the busy-time accumulator. */
-			morphos_auto_last_us = MORPHOS_GetMicroseconds();
+			morphos_auto_last_us = HOST_GetMicroseconds();
 		} else
 #endif
 		{
@@ -356,7 +374,7 @@ void increaseticks() { //Make it return ticksRemain and set it in the function a
 
 	Bit64u scheduled_us = Bit64u(ticksScheduled) * 1000ULL;
 	Bit64u done_us = Bit64u(ticksDone > 0 ? ticksDone : 1) * 1000ULL;
-#ifdef __MORPHOS__
+#if DOSBOX_HIGHRES_AUTOCYCLES
 	if (morphos_use_highres_cycles) {
 		scheduled_us = morphos_auto_scheduled_us;
 		done_us = morphos_auto_busy_us ? morphos_auto_busy_us : 1;
@@ -418,7 +436,7 @@ void increaseticks() { //Make it return ticksRemain and set it in the function a
 				if (CPU_CycleLimit > 0) {
 					if (CPU_CycleMax > CPU_CycleLimit) CPU_CycleMax = CPU_CycleLimit;
 				} else if (CPU_CycleMax > 2000000) CPU_CycleMax = 2000000; //Hardcoded limit, if no limit was specified.
-#ifdef __MORPHOS__
+#if DOSBOX_HIGHRES_AUTOCYCLES
 				MorphOS_RecordCycleValue(CPU_CycleMax);
 #endif
 			}
@@ -428,7 +446,7 @@ void increaseticks() { //Make it return ticksRemain and set it in the function a
 		CPU_IODelayRemoved = 0;
 		ticksDone = 0;
 		ticksScheduled = 0;
-#ifdef __MORPHOS__
+#if DOSBOX_HIGHRES_AUTOCYCLES
 		if (morphos_use_highres_cycles) DOSBOX_ResetAutoCycleController();
 #endif
 		lastsleepDone = -1;
@@ -439,7 +457,7 @@ void increaseticks() { //Make it return ticksRemain and set it in the function a
 		CPU_CycleMax /= 3;
 		if (CPU_CycleMax < CPU_CYCLES_LOWER_LIMIT)
 			CPU_CycleMax = CPU_CYCLES_LOWER_LIMIT;
-#ifdef __MORPHOS__
+#if DOSBOX_HIGHRES_AUTOCYCLES
 		MorphOS_RecordCycleValue(CPU_CycleMax);
 #endif
 	}
@@ -488,7 +506,7 @@ static void DOSBOX_RealInit(Section * sec) {
 	ticksRemain=0;
 	ticksLast=GetTicks();
 	ticksLocked = false;
-#ifdef __MORPHOS__
+#if DOSBOX_HIGHRES_AUTOCYCLES
 	DOSBOX_ResetAutoCycleController();
 #endif
 	DOSBOX_SetLoop(&Normal_Loop);

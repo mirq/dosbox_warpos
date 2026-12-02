@@ -27,11 +27,17 @@
 
 unsigned long long wos_prof_acc[WOS_PROF_COUNT];
 unsigned long wos_prof_frames;
+unsigned long wos_prof_ticks;
 int wos_prof_on = -1;
+extern "C" unsigned long wos_sig_ppc, wos_sig_68k;
+void CPU_Dynrec_ProfLine(FILE *f);	/* core_dynrec.cpp */
 
 static const char *const wos_prof_names[WOS_PROF_COUNT] = {
-	"cpu", "pic", "events", "ticks", "startupd", "endupd", "palette"
+	"cpu", "pic", "events", "ticks", "sleep", "startupd", "endupd", "palette",
+	"dyntrans", "dynnormal", "memslow"
 };
+
+extern "C" void WOS_PCProf_Poll(void);	/* wos_pcprof.c */
 
 void WOS_Prof_Poll(void) {
 	static Bit32u last_ms;
@@ -45,23 +51,35 @@ void WOS_Prof_Poll(void) {
 	}
 	if (!wos_prof_on) return;
 	const Bit32u now_ms = GetTicks();
-	if (now_ms - last_ms < 5000) return;
+	if (now_ms - last_ms < 1000) return;
+	WOS_PCProf_Poll();	/* needs WOS_PROF 1 */
 
 	const unsigned long long now_tb = WOS_TimeBase();
 	const double total = (double)(now_tb - last_tb);
-	FILE *f = fopen("T:dbprof.txt", "a");
+	/* WOS_PROF_FILE, default T:dbprof.txt; a disk file survives a hang. */
+	const char *path = getenv("WOS_PROF_FILE");
+	FILE *f = fopen(path && *path ? path : "T:dbprof.txt", "a");
 	if (f) {
-		fprintf(f, "%lums tb=%.0f/s frames=%lu cycles=%ld |",
+		/* emu = emulated ms per real second (1000 = full speed); kcyc =
+		 * thousands of emulated cycles per real second. */
+		const double secs = (double)(now_ms - last_ms) / 1000.0;
+		fprintf(f, "%lums tb=%.0f/s frames=%lu cycles=%ld emu=%.0f kcyc=%.0f |",
 		        (unsigned long)(now_ms - last_ms),
 		        total * 1000.0 / (double)(now_ms - last_ms),
-		        wos_prof_frames, (long)CPU_CycleMax);
+		        wos_prof_frames, (long)CPU_CycleMax,
+		        (double)wos_prof_ticks / secs,
+		        (double)wos_prof_ticks * (double)CPU_CycleMax / secs / 1000.0);
 		for (int i = 0; i < WOS_PROF_COUNT; i++)
 			fprintf(f, " %s=%.1f%%", wos_prof_names[i], total > 0 ? 100.0 * (double)wos_prof_acc[i] / total : 0.0);
-		fprintf(f, "\n");
+		fprintf(f, " sig=%lu/%lu\n", wos_sig_ppc, wos_sig_68k);
+#if C_DYNREC
+		CPU_Dynrec_ProfLine(f);
+#endif
 		fclose(f);
 	}
 	memset(wos_prof_acc, 0, sizeof(wos_prof_acc));
 	wos_prof_frames = 0;
+	wos_prof_ticks = 0;
 	last_ms = now_ms;
 	last_tb = WOS_TimeBase();
 }

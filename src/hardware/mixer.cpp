@@ -35,10 +35,12 @@
 #include <mmsystem.h>
 #endif
 
-#ifndef __MORPHOS__
-#include "SDL.h"
-#else
+#if defined(__MORPHOS__)
 #include "morphos_audio.h"
+#elif defined(__WARPOS__)
+#include "wos_audio.h"
+#else
+#include "SDL.h"
 #endif
 #include "mem.h"
 #include "pic.h"
@@ -56,6 +58,10 @@
 #ifdef __MORPHOS__
 #define MIXER_LOCK_AUDIO() MORPHOS_AudioLock()
 #define MIXER_UNLOCK_AUDIO() MORPHOS_AudioUnlock()
+#elif defined(__WARPOS__)
+/* wos_audio.c calls the mixer from the emulator's own loop: no lock. */
+#define MIXER_LOCK_AUDIO() do {} while (0)
+#define MIXER_UNLOCK_AUDIO() do {} while (0)
 #else
 #define MIXER_LOCK_AUDIO() SDL_LockAudio()
 #define MIXER_UNLOCK_AUDIO() SDL_UnlockAudio()
@@ -469,6 +475,9 @@ static void MIXER_Mix(void) {
 	mixer.needed+=(mixer.tick_counter >> TICK_SHIFT);
 	mixer.tick_counter &= TICK_MASK;
 	MIXER_UNLOCK_AUDIO();
+#if defined(__WARPOS__)
+	WOS_Audio_Pump();	/* hands AHI what the mixer has, when it is short */
+#endif
 }
 
 static void MIXER_Mix_NoSound(void) {
@@ -491,7 +500,7 @@ static void MIXER_Mix_NoSound(void) {
 	mixer.done=0;
 }
 
-#ifdef __MORPHOS__
+#if defined(__MORPHOS__) || defined(__WARPOS__)
 static void MIXER_CallBack(void * userdata, Bit8u *stream, Bitu len) {
 #else
 static void SDLCALL MIXER_CallBack(void * userdata, Uint8 *stream, int len) {
@@ -612,7 +621,16 @@ static void SDLCALL MIXER_CallBack(void * userdata, Uint8 *stream, int len) {
 	}
 }
 
+#if defined(__WARPOS__)
+static void MIXER_WosCallBack(void * userdata, unsigned char *stream, unsigned long len) {
+	MIXER_CallBack(userdata, stream, (Bitu)len);
+}
+#endif
+
 static void MIXER_Stop(Section* sec) {
+#if defined(__WARPOS__)
+	WOS_Audio_Close();
+#endif
 #ifdef __MORPHOS__
     MORPHOS_AudioClose();
 #if defined(C_MORPHOS_AHI_STATS) && C_MORPHOS_AHI_STATS
@@ -753,6 +771,23 @@ void MIXER_Init(Section* sec) {
             mixer.tick_add=calc_tickadd(mixer.freq);
             TIMER_AddTickHandler(MIXER_Mix);
             MORPHOS_AudioPause(false);
+        }
+#elif defined(__WARPOS__)
+        unsigned long obtained_freq = mixer.freq;
+        unsigned long obtained_frames = mixer.blocksize;
+        if (WOS_Audio_Open(mixer.freq, mixer.blocksize, MIXER_WosCallBack, NULL,
+                           &obtained_freq, &obtained_frames) != 0) {
+            mixer.nosound = true;
+            LOG_MSG("MIXER: Can't open AHI, running in nosound mode.");
+            mixer.tick_add=calc_tickadd(mixer.freq);
+            TIMER_AddTickHandler(MIXER_Mix_NoSound);
+        } else {
+            mixer.freq = obtained_freq;
+            mixer.blocksize = obtained_frames;
+            mixer.tick_add=calc_tickadd(mixer.freq);
+            TIMER_AddTickHandler(MIXER_Mix);
+            WOS_Audio_Pause(0);
+            LOG_MSG("MIXER: AHI at %d Hz, %d frames queued",(int)mixer.freq,(int)mixer.blocksize);
         }
 #else
         SDL_AudioSpec spec;

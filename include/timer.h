@@ -22,6 +22,8 @@
 /* underlying clock rate in HZ */
 #ifdef __MORPHOS__
 #include "morphos_platform.h"
+#elif defined(__WARPOS__)
+#include "wos_time.h"
 #else
 #include <SDL.h>
 #endif
@@ -30,6 +32,8 @@
 
 #ifdef __MORPHOS__
 #define GetTicks() MORPHOS_GetTicks()
+#elif defined(__WARPOS__)
+#define GetTicks() WOS_GetTicks()
 #else
 #define GetTicks() SDL_GetTicks()
 #endif

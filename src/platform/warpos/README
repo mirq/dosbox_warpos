@@ -48,7 +48,13 @@ Build notes
 Install
 -------
 
-On the Amiga, convert the object once per build:
+Convert the object once per build, either on the Linux host with elf2exe3
+(https://github.com/DvdBoon/elf2exe3, branch feat/converter; a real hunk
+executable, relocated by LoadSeg):
+
+    elf2exe3 --stack 1048576 wos_objs/dosbox.warpelf DOSBoxWOS
+
+or on the Amiga with Elf2Exe2:
 
     Stack 100000
     Elf2Exe2 dosbox.warpelf DOSBoxWOS
@@ -66,9 +72,11 @@ drawer too. Run C:InitPPC once per boot if your WarpOS setup needs it, then:
     CD Work:DOSBox
     Execute DOSBox-WOS [dosbox arguments]
 
-The script sets the MGLPPC_* environment of the Quake3-R200 release, starts
-minigl_ppc_host in the background (it stays running and is reused) and runs
-DOSBoxWOS with a 1 MB stack. MINIGL_CTILE is not set: LFB reads use
+If minigl_ppc_host is in the drawer, the script sets the MGLPPC_* environment
+of the Quake3-R200 release and starts the host in the background (it stays
+running and is reused); it then runs DOSBoxWOS with a 1 MB stack. MiniGL is
+optional: DOSBox opens it only when a game switches on the Voodoo display,
+and without it renders the Voodoo in software. MINIGL_CTILE is not set: LFB reads use
 glReadPixels, which a tiled render target would scramble.
 
 [voodoo] settings

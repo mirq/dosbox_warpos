@@ -18,6 +18,12 @@
 
 
 #include "dosbox.h"
+#if defined(__WARPOS__)
+#include "wos_prof.h"
+#else
+#define WOS_PROF_BEGIN(id) do {} while (0)
+#define WOS_PROF_END(id) do {} while (0)
+#endif
 
 #if (C_DYNREC) 
 
@@ -168,9 +174,11 @@ static struct DynrecStats {
 	Bit64u host_bytes_generated;
 	Bit64u zf_jcc_direct;
 	Bit64u zf_jcc_inline_producer;
+	Bit64u jcc_direct;		/* Jcc tested straight from lflags (TryDirectFlagsBranch) */
 	Bit64u link_attempts;
 	Bit64u links_resolved;
 	Bit64u normal_fallbacks;
+	Bit64u nocode_runs;		/* code outside translatable pages, run by the normal core */
 	Bit64u opcode_fallbacks;
 	Bit64u smc_fallbacks;
 	Bit64u direct_link_sites;
@@ -203,6 +211,11 @@ static struct DynrecStats {
 	Bit32u mem_write_slow_other;
 } dynrec_stats;
 
+/* Jcc after an adjacent ALU op tested inline (decoder_basic.h,
+ * TryDirectFlagsBranch); WOS_DYNREC_JCC=0 turns it off. */
+static bool dynrec_direct_jcc = true;
+void CPU_Dynrec_SetDirectJcc(bool on) { dynrec_direct_jcc = on; }
+
 void CPU_Dynrec_SetStats(bool jit_stats, bool fpu_stats, bool mem_stats, bool mem_fast,
                          bool mem_write_fast, bool link_stats, bool direct_links)
 {
@@ -215,6 +228,133 @@ void CPU_Dynrec_SetStats(bool jit_stats, bool fpu_stats, bool mem_stats, bool me
 	dynrec_stats.link_stats_enabled = link_stats;
 	dynrec_stats.direct_links_enabled = direct_links;
 }
+
+/* Which instructions end up in the normal core (BR_Opcode): first opcode
+ * after prefixes, 0x100+n for 0F n. */
+static Bit32u dynrec_fallback_ops[0x200];
+
+static void dynrec_count_fallback_opcode(void)
+{
+	PhysPt ip = SegPhys(cs) + reg_eip;
+	Bitu op = 0;
+	for (int i = 0; i < 5; i++) {
+		op = mem_readb(ip++);
+		if (op != 0x26 && op != 0x2e && op != 0x36 && op != 0x3e && op != 0x64 &&
+		    op != 0x65 && op != 0x66 && op != 0x67 && op != 0xf0 && op != 0xf2 && op != 0xf3) break;
+	}
+	if (op == 0x0f) op = 0x100 + mem_readb(ip);
+	dynrec_fallback_ops[op & 0x1ff]++;
+}
+
+/* Hot block entries: every dispatcher entry's CS:EIP (linear) into a small
+ * open hash, the busiest printed per profiler line. Only with jit stats. */
+#define DYN_HOT_SLOTS 1024
+static Bit32u dyn_hot_ip[DYN_HOT_SLOTS];
+static Bit32u dyn_hot_n[DYN_HOT_SLOTS];
+static Bit32u dyn_hot_lost;
+
+static void dyn_dump_blocks(const Bit32u *hot_top);
+
+static void dyn_hot_count(Bit32u ip)
+{
+	Bit32u h = (ip * 2654435761u) >> 22;
+	for (int i = 0; i < 8; i++, h = (h + 1) & (DYN_HOT_SLOTS - 1)) {
+		if (dyn_hot_ip[h] == ip && dyn_hot_n[h]) { dyn_hot_n[h]++; return; }
+		if (!dyn_hot_n[h]) { dyn_hot_ip[h] = ip; dyn_hot_n[h] = 1; return; }
+	}
+	dyn_hot_lost++;
+}
+
+#if defined(__WARPOS__)
+/* One profiler line (wos_prof.cpp) with what the core did since the last
+ * one; the counters restart. */
+void CPU_Dynrec_ProfLine(FILE *f)
+{
+	if (!dynrec_stats.jit_enabled) return;
+	const Bit64u rs = (Bit64u)dynrec_stats.mem_read_slow_tlb + dynrec_stats.mem_read_slow_unaligned +
+	                  dynrec_stats.mem_read_slow_page_cross + dynrec_stats.mem_read_slow_other;
+	const Bit64u ws = (Bit64u)dynrec_stats.mem_write_slow_tlb + dynrec_stats.mem_write_slow_unaligned +
+	                  dynrec_stats.mem_write_slow_page_cross + dynrec_stats.mem_write_slow_other;
+	/* %lu only: newlib's printf here has no %llu (it shifted every later
+	 * argument). The counters restart every line, so 32 bits are plenty. */
+	fprintf(f, "  dyn: lookups hit %lu miss %lu, run %lu, new %lu (%lu instr), exits %lu,"
+	           " links %lu/%lu, nocode %lu, opcode %lu, smc %lu, jcc direct %lu zf %lu"
+	           " | rd fast %lu slow %lu (handler %lu)"
+	           " wr fast %lu slow %lu (handler %lu) | fallback ops:",
+	        (unsigned long)dynrec_stats.cache_hits,
+	        (unsigned long)dynrec_stats.cache_misses,
+	        (unsigned long)dynrec_stats.dispatch_entries,
+	        (unsigned long)dynrec_stats.blocks_created,
+	        (unsigned long)dynrec_stats.instructions_translated,
+	        (unsigned long)dynrec_stats.normal_fallbacks,
+	        (unsigned long)dynrec_stats.links_resolved,
+	        (unsigned long)dynrec_stats.link_attempts,
+	        (unsigned long)dynrec_stats.nocode_runs,
+	        (unsigned long)dynrec_stats.opcode_fallbacks,
+	        (unsigned long)dynrec_stats.smc_fallbacks,
+	        (unsigned long)dynrec_stats.jcc_direct, (unsigned long)dynrec_stats.zf_jcc_direct,
+	        (unsigned long)dynrec_stats.mem_read_fast_hits, (unsigned long)rs,
+	        (unsigned long)dynrec_stats.mem_read_slow_tlb,
+	        (unsigned long)dynrec_stats.mem_write_fast_hits, (unsigned long)ws,
+	        (unsigned long)dynrec_stats.mem_write_slow_tlb);
+	for (int n = 0; n < 6; n++) {
+		int best = -1;
+		for (int i = 0; i < 0x200; i++)
+			if (dynrec_fallback_ops[i] && (best < 0 || dynrec_fallback_ops[i] > dynrec_fallback_ops[best])) best = i;
+		if (best < 0) break;
+		if (best >= 0x100) fprintf(f, " 0F%02X=%lu", best - 0x100, (unsigned long)dynrec_fallback_ops[best]);
+		else fprintf(f, " %02X=%lu", best, (unsigned long)dynrec_fallback_ops[best]);
+		dynrec_fallback_ops[best] = 0;
+	}
+	fprintf(f, "\n");
+	memset(dynrec_fallback_ops, 0, sizeof(dynrec_fallback_ops));
+	if (dynrec_stats.fpu_enabled)
+		fprintf(f, "  fpu: x87 %lu inlined %lu | pop %lu free %lu store %lu xchg %lu sign %lu top %lu nop %lu\n",
+		        (unsigned long)dynrec_stats.fpu_instructions, (unsigned long)dynrec_stats.fpu_fully_inlined,
+		        (unsigned long)dynrec_stats.fpu_pop_ops, (unsigned long)dynrec_stats.fpu_free_ops,
+		        (unsigned long)dynrec_stats.fpu_store_ops, (unsigned long)dynrec_stats.fpu_exchange_ops,
+		        (unsigned long)dynrec_stats.fpu_sign_ops, (unsigned long)dynrec_stats.fpu_top_ops,
+		        (unsigned long)dynrec_stats.fpu_nop_ops);
+	Bit32u hot_top[8] = { 0 };
+	fprintf(f, "  hot (lost %lu):", (unsigned long)dyn_hot_lost);
+	for (int n = 0; n < 16; n++) {
+		int best = -1;
+		for (int i = 0; i < DYN_HOT_SLOTS; i++)
+			if (dyn_hot_n[i] && (best < 0 || dyn_hot_n[i] > dyn_hot_n[best])) best = i;
+		if (best < 0) break;
+		fprintf(f, " %lx=%lu", (unsigned long)dyn_hot_ip[best], (unsigned long)dyn_hot_n[best]);
+		if (n < 8) hot_top[n] = dyn_hot_ip[best];
+		dyn_hot_n[best] = 0;
+	}
+	fprintf(f, " cs=%04x big=%d\n", (unsigned)SegValue(cs), cpu.code.big ? 1 : 0);
+	/* The first MB of guest memory into
+	 * Work:DOSBox/mem.bin and the host code of the 8 busiest blocks into
+	 * Work:DOSBox/blocks.bin (per block: ip, cache addr, size, bytes). */
+	{
+		/* WOS_MEMDUMP=<hex linear ip>: the first line on which that block
+		 * is the busiest entry. */
+		static int dumped;
+		static long dump_ip = -2;
+		if (dump_ip == -2) {
+			const char *e = getenv("WOS_MEMDUMP");
+			dump_ip = (e && *e) ? (long)strtoul(e, 0, 16) : -1;
+		}
+		if (!dumped && dump_ip > 0 && hot_top[0] == (Bit32u)dump_ip) {
+			dumped = 1;
+			FILE *m = fopen("Work:DOSBox/mem.bin", "wb");
+			if (m) { fwrite(GetMemBase(), 1, 0x110000, m); fclose(m); }
+			dyn_dump_blocks(hot_top);
+			fprintf(f, "  dumped mem.bin and blocks.bin; CPU_Dynrec_ProfLine at %p, MemBase %p\n", (void *)&CPU_Dynrec_ProfLine, (void *)GetMemBase());
+		}
+	}
+	memset(dyn_hot_n, 0, sizeof(dyn_hot_n));
+	dyn_hot_lost = 0;
+	const bool keep[7] = { dynrec_stats.jit_enabled, dynrec_stats.fpu_enabled, dynrec_stats.mem_enabled,
+	                       dynrec_stats.mem_fast_enabled, dynrec_stats.mem_write_fast_enabled,
+	                       dynrec_stats.link_stats_enabled, dynrec_stats.direct_links_enabled };
+	CPU_Dynrec_SetStats(keep[0],keep[1],keep[2],keep[3],keep[4],keep[5],keep[6]);
+}
+#endif
 
 void CPU_Dynrec_DumpStats(void)
 {
@@ -411,8 +551,11 @@ Bits CPU_Core_Dynrec_Run(void) {
 
 		// page doesn't contain code or is special
 		if (GCC_UNLIKELY(!chandler)) {
-			if (dynrec_stats.jit_enabled) dynrec_stats.normal_fallbacks++;
-			return CPU_Core_Normal_Run();
+			if (dynrec_stats.jit_enabled) dynrec_stats.nocode_runs++;
+			WOS_PROF_BEGIN(WOS_PROF_DYNNORMAL);
+			const Bits nc = CPU_Core_Normal_Run();
+			WOS_PROF_END(WOS_PROF_DYNNORMAL);
+			return nc;
 		}
 
 		// find correct Dynamic Block to run
@@ -426,12 +569,17 @@ Bits CPU_Core_Dynrec_Run(void) {
 			// unless the instruction is known to be modified
 			if (!chandler->invalidation_map || (chandler->invalidation_map[ip_point&4095]<4)) {
 				// translate up to 32 instructions
+				WOS_PROF_BEGIN(WOS_PROF_DYNTRANS);
 				block=CreateCacheBlock(chandler,ip_point,32);
+				WOS_PROF_END(WOS_PROF_DYNTRANS);
 			} else {
 				// let the normal core handle this instruction to avoid zero-sized blocks
 				Bitu old_cycles=CPU_Cycles;
 				CPU_Cycles=1;
+				if (dynrec_stats.jit_enabled) dynrec_stats.smc_fallbacks++;
+				WOS_PROF_BEGIN(WOS_PROF_DYNNORMAL);
 				Bits nc_retcode=CPU_Core_Normal_Run();
+				WOS_PROF_END(WOS_PROF_DYNNORMAL);
 				if (!nc_retcode) {
 					CPU_Cycles=old_cycles-1;
 					continue;
@@ -443,7 +591,10 @@ Bits CPU_Core_Dynrec_Run(void) {
 
 run_block:
 		cache.block.running=0;
-		if (dynrec_stats.jit_enabled) dynrec_stats.dispatch_entries++;
+		if (dynrec_stats.jit_enabled) {
+			dynrec_stats.dispatch_entries++;
+			dyn_hot_count(SegPhys(cs)+reg_eip);
+		}
 		// now we're ready to run the dynamic code block
 		//BlockReturn ret=((BlockReturn (*)(void))(block->cache.start))();
      	BlockReturn ret=core_dynrec.runcode(block->cache.start);
@@ -497,13 +648,21 @@ run_block:
 			cpu.exception.which=0;
 			// fallthrough, let the normal core handle the block-modifying instruction
 		case BR_Opcode:
-			if (dynrec_stats.jit_enabled) dynrec_stats.opcode_fallbacks++;
+			if (dynrec_stats.jit_enabled) {
+				dynrec_stats.opcode_fallbacks++;
+				dynrec_count_fallback_opcode();
+			}
 			// some instruction has been encountered that could not be translated
 			// (thus it is not part of the code block), the normal core will
 			// handle this instruction
 			CPU_CycleLeft+=CPU_Cycles;
 			CPU_Cycles=1;
-			return CPU_Core_Normal_Run();
+			{
+				WOS_PROF_BEGIN(WOS_PROF_DYNNORMAL);
+				const Bits nc = CPU_Core_Normal_Run();
+				WOS_PROF_END(WOS_PROF_DYNNORMAL);
+				return nc;
+			}
 
 #if (C_DEBUG)
 		case BR_OpcodeFull:
@@ -554,6 +713,45 @@ void CPU_Core_Dynrec_Cache_Init(bool enable_cache) {
 
 void CPU_Core_Dynrec_Cache_Close(void) {
 	cache_close();
+}
+
+static void dyn_dump_blocks(const Bit32u *hot_top)
+{
+	FILE *b = fopen("Work:DOSBox/blocks.bin", "wb");
+	if (b) {
+		for (int k = 0; k < 8; k++) {
+			const Bit32u ip = hot_top[k];
+			if (!ip) break;
+			CodePageHandlerDynRec *h = (CodePageHandlerDynRec *)get_tlb_readhandler(ip);
+			if (!h || !(h->flags & (PFLAG_HASCODE16 | PFLAG_HASCODE32))) continue;
+			CacheBlockDynRec *blk = h->FindCacheBlock(ip & 4095);
+			if (!blk) continue;
+			Bit32u hdr[4] = { ip, (Bit32u)(Bitu)blk->cache.start, (Bit32u)blk->cache.size,
+			                  (Bit32u)blk->page.end };
+			fwrite(hdr, 4, 4, b);
+			fwrite(blk->cache.start, 1, blk->cache.size, b);
+		}
+		fclose(b);
+	}
+}
+
+/* For the sampling profiler (wos_pcprof.c): the code cache's bounds, then
+ * count and count x (host start, host size, x86 physical start, end). */
+extern "C" void CPU_Dynrec_WriteMap(FILE *f, Bit32u *code_start, Bit32u *code_size)
+{
+	*code_start = (Bit32u)(Bitu)cache_code;
+	*code_size = CACHE_TOTAL;
+	Bit32u n = 0;
+	for (CacheBlockDynRec *b = cache.block.first; b; b = b->cache.next)
+		if (b->page.handler) n++;
+	fwrite(&n, 4, 1, f);
+	for (CacheBlockDynRec *b = cache.block.first; b; b = b->cache.next) {
+		if (!b->page.handler) continue;
+		const Bit32u base = (Bit32u)(b->page.handler->GetPhysPage() << 12);
+		Bit32u e[4] = { (Bit32u)(Bitu)b->cache.start, (Bit32u)b->cache.size,
+		                base + b->page.start, base + b->page.end };
+		fwrite(e, 4, 4, f);
+	}
 }
 
 #endif
